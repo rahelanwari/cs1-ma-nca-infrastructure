@@ -27,3 +27,7 @@ output "user_pool_domain" {
 output "ecr_registry" {
   value = split("/", aws_ecr_repository.portal["api"].repository_url)[0]
 }
+
+output "alerts_topic_arn" {
+  value = aws_sns_topic.alerts.arn
+}

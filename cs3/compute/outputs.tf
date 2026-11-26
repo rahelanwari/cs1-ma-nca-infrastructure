@@ -13,3 +13,7 @@ output "vpn_tunnel2_address" {
 output "k3s_server_id" {
   value = aws_instance.server.id
 }
+
+output "dashboard_url" {
+  value = "https://${var.aws_region}.console.aws.amazon.com/cloudwatch/home?region=${var.aws_region}#dashboards/dashboard/${aws_cloudwatch_dashboard.cs3.dashboard_name}"
+}

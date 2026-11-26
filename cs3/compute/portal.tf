@@ -19,13 +19,16 @@ resource "tls_private_key" "alb" {
   algorithm = "RSA"
 }
 
+# The load balancer only accepts a certificate with a full domain name, so the
+# certificate carries the DNS name of the load balancer itself.
 resource "tls_self_signed_cert" "alb" {
   private_key_pem       = tls_private_key.alb.private_key_pem
   validity_period_hours = 8760
   allowed_uses          = ["key_encipherment", "digital_signature", "server_auth"]
+  dns_names             = [aws_lb.portal.dns_name]
 
   subject {
-    common_name = "innovatech-cs3-portal"
+    common_name = "portal.innovatech-cs3.internal"
   }
 }
 

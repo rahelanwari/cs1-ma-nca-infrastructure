@@ -122,3 +122,16 @@ resource "aws_budgets_budget" "monthly" {
     subscriber_email_addresses = [var.admin_email]
   }
 }
+
+# ---------------------------------------------------------------- alert e-mail
+# The CloudWatch alarms of the compute send their e-mail through this topic.
+# It lives in the data layer, so I confirm the subscription only once.
+resource "aws_sns_topic" "alerts" {
+  name = "${local.name}-alerts"
+}
+
+resource "aws_sns_topic_subscription" "alerts_email" {
+  topic_arn = aws_sns_topic.alerts.arn
+  protocol  = "email"
+  endpoint  = var.admin_email
+}

@@ -64,6 +64,17 @@ CS2 must be destroyed first.
   portal comes back by itself and every active employee gets a new workplace.
 - Evening: **CS3 Destroy** with `DESTROY`.
 
+## Monitoring
+
+- CloudWatch dashboard `innovatech-cs3-dev-health` (link: output `dashboard_url`):
+  portal requests, errors and response time, healthy k3s machines, CPU, the
+  VPN tunnel state and the employee table.
+- Seven alarms (status check and CPU of both k3s machines, unhealthy targets,
+  portal 5xx, VPN down) e-mail me through the SNS topic
+  `innovatech-cs3-dev-alerts`. The topic is in the data layer, so I confirm
+  the e-mail subscription only once.
+- Costs: the AWS budget in the data layer.
+
 ## Open a workplace (RDP, no open port)
 
 ```powershell
