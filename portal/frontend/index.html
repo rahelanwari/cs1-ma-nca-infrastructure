@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Innovatech HR portal</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; background: #f5f7fa; color: #1f2937; }
+    header { background: #1f3b63; color: white; padding: 1rem 2rem; }
+    main { max-width: 1000px; margin: 1.5rem auto; padding: 0 1rem; }
+    section { background: white; border-radius: 8px; padding: 1rem 1.5rem; margin-bottom: 1.5rem; }
+    form { display: flex; flex-wrap: wrap; gap: .8rem; align-items: end; }
+    label { display: flex; flex-direction: column; font-size: .9rem; }
+    input, select, button { font: inherit; padding: .35rem .5rem; }
+    button { background: #1f3b63; color: white; border: 0; border-radius: 4px; cursor: pointer; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: .4rem; border-bottom: 1px solid #e5e7eb; }
+    #message { padding: .6rem 1rem; background: #e8f4ea; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <header><h1>Innovatech HR portal</h1></header>
+  <main>
+    <p id="message" hidden></p>
+
+    <section>
+      <h2>My profile</h2>
+      <p id="me">Loading...</p>
+    </section>
+
+    <section id="hr" hidden>
+      <h2>New employee</h2>
+      <form id="add">
+        <label>Name <input name="name" required></label>
+        <label>E-mail <input name="email" type="email" required></label>
+        <label>Department
+          <select name="department"><option>HR</option><option>Development</option><option>Sales</option><option>IT</option></select>
+        </label>
+        <label>Role
+          <select name="role"><option value="hr">HR</option><option value="developer">Developer</option><option value="sales">Sales</option></select>
+        </label>
+        <button>Start onboarding</button>
+      </form>
+
+      <h2>Employees</h2>
+      <table>
+        <thead><tr><th>Name</th><th>E-mail</th><th>Department</th><th>Role</th><th>Status</th><th>Workplace</th><th></th></tr></thead>
+        <tbody id="employees"></tbody>
+      </table>
+    </section>
+  </main>
+
+  <script>
+    // The load balancer did the login. The API checks every call again.
+    async function api(method, path, body) {
+      const response = await fetch(path, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+      return data;
+    }
+
+    function show(text) {
+      const message = document.getElementById("message");
+      message.textContent = text;
+      message.hidden = false;
+    }
+
+    async function loadMe() {
+      const me = await api("GET", "/api/me");
+      const e = me.employee;
+      document.getElementById("me").textContent = e
+        ? `${e.name} (${e.department}, ${e.role}) - status: ${e.status} - workplace: ${e.workplace_id || "none"}`
+        : `Groups: ${me.groups.join(", ")}`;
+      if (me.groups.includes("hr") || me.groups.includes("it-admin")) {
+        document.getElementById("hr").hidden = false;
+        loadEmployees();
+      }
+    }
+
+    async function loadEmployees() {
+      const rows = document.getElementById("employees");
+      rows.replaceChildren();
+      for (const e of await api("GET", "/api/employees")) {
+        const row = rows.insertRow();
+        for (const value of [e.name, e.email, e.department, e.role, e.status, e.workplace_id]) {
+          row.insertCell().textContent = value || "";  // textContent: never HTML from the data
+        }
+        if (e.status !== "offboarded") {
+          const button = document.createElement("button");
+          button.textContent = "Offboard";
+          button.onclick = () => offboard(e);
+          row.insertCell().appendChild(button);
+        }
+      }
+    }
+
+    async function offboard(e) {
+      if (!confirm(`Offboard ${e.name}?`)) return;
+      try {
+        const result = await api("POST", `/api/employees/${e.employee_id}/offboard`);
+        show(`${e.name}: ${result.status}`);
+        loadEmployees();
+      } catch (error) {
+        show(error.message);
+      }
+    }
+
+    document.getElementById("add").onsubmit = async (event) => {
+      event.preventDefault();
+      try {
+        const result = await api("POST", "/api/employees", Object.fromEntries(new FormData(event.target)));
+        show(`${result.name}: ${result.status}${result.error ? " - " + result.error : ""}`);
+        event.target.reset();
+        loadEmployees();
+      } catch (error) {
+        show(error.message);
+      }
+    };
+
+    loadMe().catch((error) => show(error.message));
+  </script>
+</body>
+</html>

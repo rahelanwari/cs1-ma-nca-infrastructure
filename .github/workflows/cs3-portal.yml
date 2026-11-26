@@ -1,0 +1,96 @@
+# CS3 portal: Test -> Build and push to ECR -> Deploy on k3s -> Smoke test.
+# If a test fails, nothing is built or deployed (Flavor B2).
+name: CS3 Portal
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "portal/**"
+      - ".github/workflows/cs3-portal.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: cs3-portal
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: powershell
+
+env:
+  AWS_REGION: eu-west-1
+
+jobs:
+  test:
+    name: Test
+    runs-on: [self-hosted, Windows]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint and tests (in Docker)
+        run: |
+          docker build --target test -t portal-api-test ./portal/api
+          if ($LASTEXITCODE -ne 0) { throw "Tests failed - nothing is built or deployed" }
+
+  build:
+    name: Build and push
+    runs-on: [self-hosted, Windows]
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Find the ECR registry
+        run: |
+          $account = aws sts get-caller-identity --query Account --output text
+          if ($LASTEXITCODE -ne 0) { throw "AWS credentials are missing or expired" }
+          "REGISTRY=$account.dkr.ecr.$env:AWS_REGION.amazonaws.com" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Log in to ECR
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%p in (`aws ecr get-login-password --region %AWS_REGION%`) do (echo %%p| docker login --username AWS --password-stdin %REGISTRY%)
+      - name: Build and push both images
+        run: |
+          foreach ($name in "api", "frontend") {
+            $image = "$env:REGISTRY/innovatech-cs3-portal-$name"
+            docker build -t "${image}:${env:GITHUB_SHA}" -t "${image}:latest" "./portal/$name"
+            if ($LASTEXITCODE -ne 0) { throw "Build of $name failed" }
+            docker push --all-tags $image
+            if ($LASTEXITCODE -ne 0) { throw "Push of $name failed" }
+          }
+
+  deploy:
+    name: Deploy and smoke test
+    runs-on: [self-hosted, Windows]
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+      - name: Find the k3s server
+        run: |
+          $server = aws ec2 describe-instances --filters "Name=tag:Name,Values=innovatech-cs3-dev-k3s-server" "Name=instance-state-name,Values=running" --query "Reservations[0].Instances[0].InstanceId" --output text
+          if (-not $server -or $server -eq "None") {
+            "## Compute is not running - the server deploys the newest images at its next build" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            Write-Host "No running k3s server: deploy skipped"
+            $server = ""
+          }
+          "K3S_SERVER_ID=$server" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Restart the portal on k3s
+        if: env.K3S_SERVER_ID != ''
+        run: |
+          .\cs3\scripts\ssm-run.ps1 -InstanceId $env:K3S_SERVER_ID -TimeoutSeconds 600 -Commands @(
+            '/usr/local/bin/portal-restart',
+            'k3s kubectl -n portal rollout status deployment/api --timeout=300s',
+            'k3s kubectl -n portal rollout status deployment/frontend --timeout=300s'
+          )
+      - name: Smoke test
+        if: env.K3S_SERVER_ID != ''
+        run: |
+          $dns = aws elbv2 describe-load-balancers --names innovatech-cs3-dev-alb --query "LoadBalancers[0].DNSName" --output text
+          if ($LASTEXITCODE -ne 0) { throw "Load balancer not found" }
+          $ok = $false
+          for ($i = 1; $i -le 12 -and -not $ok; $i++) {
+            $body = curl.exe -ks --max-time 10 "https://$dns/api/health"
+            if ("$body" -match '"status":\s*"ok"') { $ok = $true } else { Start-Sleep -Seconds 10 }
+          }
+          if (-not $ok) { throw "https://$dns/api/health does not answer" }
+          $code = curl.exe -ks -o NUL -w "%{http_code}" --max-time 10 "https://$dns/api/employees"
+          if ($code -ne "302") { throw "Without a login the portal must redirect to Cognito (302), got $code" }
+          "## Portal deployed: https://$dns" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8

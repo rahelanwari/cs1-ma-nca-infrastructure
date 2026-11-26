@@ -1,0 +1,68 @@
+# CS3 data layer (cs3/persistent): the part that stays.
+# Push to cs3/persistent/ makes a plan; Run workflow also applies.
+# I almost never change this; the table and user pool have deletion
+# protection, so a wrong run cannot wipe the data.
+name: CS3 Persistent
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "cs3/persistent/**"
+      - ".github/workflows/cs3-persistent.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: cs3-persistent
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: powershell
+    working-directory: cs3/persistent
+
+jobs:
+  plan:
+    name: Validate and plan
+    runs-on: [self-hosted, Windows]
+    steps:
+      - name: Use LF line endings on checkout
+        run: git config --global core.autocrlf false
+        working-directory: .
+      - uses: actions/checkout@v4
+      - name: Terraform format check
+        run: terraform fmt -check -recursive
+      - name: Terraform Init
+        run: terraform init -input=false
+      - name: Terraform Validate
+        run: terraform validate
+      - name: Terraform Plan
+        run: terraform plan -input=false -out=tfplan
+      - name: Upload plan file
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfplan-persistent
+          path: cs3/persistent/tfplan
+          retention-days: 1
+
+  apply:
+    name: Apply
+    runs-on: [self-hosted, Windows]
+    needs: plan
+    if: github.event_name == 'workflow_dispatch'
+    steps:
+      - name: Use LF line endings on checkout
+        run: git config --global core.autocrlf false
+        working-directory: .
+      - uses: actions/checkout@v4
+      - name: Terraform Init
+        run: terraform init -input=false
+      - name: Download plan file
+        uses: actions/download-artifact@v4
+        with:
+          name: tfplan-persistent
+          path: cs3/persistent
+      - name: Terraform Apply
+        run: terraform apply -input=false tfplan
+      - name: Show outputs
+        run: terraform output

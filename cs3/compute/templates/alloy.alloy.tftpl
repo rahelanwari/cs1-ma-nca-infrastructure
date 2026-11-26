@@ -1,0 +1,19 @@
+// Alloy: the logs of all pods to Loki on mgmt01
+local.file_match "pods" {
+  path_targets = [{"__path__" = "/var/log/pods/*/*/*.log"}]
+}
+
+loki.source.file "pods" {
+  targets    = local.file_match.pods.targets
+  forward_to = [loki.write.mgmt01.receiver]
+}
+
+loki.write "mgmt01" {
+  endpoint {
+    url = "${loki_url}"
+  }
+  external_labels = {
+    job  = "k3s",
+    host = constants.hostname,
+  }
+}

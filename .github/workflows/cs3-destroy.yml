@@ -1,0 +1,54 @@
+# CS3 destroy: removes the compute (the costly part). The data layer
+# (cs3/persistent) stays, so the employees survive. Type DESTROY to start.
+name: CS3 Destroy
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Type DESTROY to remove the CS3 compute (the data layer stays)"
+        required: true
+
+concurrency:
+  group: cs3-compute
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: powershell
+    working-directory: cs3/compute
+
+env:
+  AWS_REGION: eu-west-1
+  TF_VAR_vpn_tunnel1_psk: ${{ secrets.VPN_TUNNEL1_PSK }}
+  TF_VAR_vpn_tunnel2_psk: ${{ secrets.VPN_TUNNEL2_PSK }}
+
+jobs:
+  destroy:
+    name: Destroy compute
+    runs-on: [self-hosted, Windows]
+    if: github.event.inputs.confirm == 'DESTROY'
+    steps:
+      - name: Use LF line endings on checkout
+        run: git config --global core.autocrlf false
+        working-directory: .
+      - uses: actions/checkout@v4
+      # The workplace VMs are made by the portal, not by Terraform: remove them first
+      - name: Remove the workplace VMs
+        run: |
+          $ids = aws ec2 describe-instances --filters "Name=tag:ManagedBy,Values=portal" "Name=instance-state-name,Values=pending,running,stopping,stopped" --query "Reservations[].Instances[].InstanceId" --output text
+          if ($LASTEXITCODE -ne 0) { throw "AWS credentials are missing or expired" }
+          if ("$ids".Trim()) {
+            $ids = "$ids".Split(" `t", [System.StringSplitOptions]::RemoveEmptyEntries)
+            aws ec2 terminate-instances --instance-ids $ids | Out-Null
+            aws ec2 wait instance-terminated --instance-ids $ids
+          } else { Write-Host "No workplace VMs" }
+      - name: Terraform Init
+        run: terraform init -input=false
+      - name: Terraform Destroy
+        run: terraform destroy -input=false -auto-approve
+      - name: Leftover check
+        run: |
+          $left = terraform state list
+          if ($left) { $left; throw "Resources are still in the compute state" }
+          "## CS3 compute is destroyed - the data layer stays" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8

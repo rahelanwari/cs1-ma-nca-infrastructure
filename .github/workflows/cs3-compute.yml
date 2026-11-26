@@ -1,0 +1,113 @@
+# CS3 compute (cs3/compute): the daily part. Push makes a plan; Run
+# workflow applies, waits until the portal runs and rebuilds the
+# workplaces of active employees.
+# Before the first apply: destroy CS2 (same VPC range and customer gateway).
+# After the apply: put the two tunnel addresses from the summary in pfSense.
+name: CS3 Compute
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "cs3/compute/**"
+      - "modules/network/**"
+      - "modules/vpn/**"
+      - ".github/workflows/cs3-compute.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: cs3-compute
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: powershell
+    working-directory: cs3/compute
+
+env:
+  AWS_REGION: eu-west-1
+  TF_VAR_vpn_tunnel1_psk: ${{ secrets.VPN_TUNNEL1_PSK }}
+  TF_VAR_vpn_tunnel2_psk: ${{ secrets.VPN_TUNNEL2_PSK }}
+
+jobs:
+  plan:
+    name: Validate and plan
+    runs-on: [self-hosted, Windows]
+    steps:
+      - name: Use LF line endings on checkout
+        run: git config --global core.autocrlf false
+        working-directory: .
+      - uses: actions/checkout@v4
+      - name: Check line endings (LF only)
+        run: |
+          $crlf = Get-ChildItem -Recurse -Include *.tf,*.tftpl -File | Where-Object { (Get-Content -Raw $_.FullName) -match "`r`n" }
+          if ($crlf) { $crlf.FullName; throw "Files with CRLF line endings found" }
+      - name: Terraform format check
+        run: terraform fmt -check -recursive
+      - name: Terraform Init
+        run: terraform init -input=false
+      - name: Terraform Validate
+        run: terraform validate
+      - name: Terraform Plan
+        run: terraform plan -input=false -out=tfplan
+      - name: Upload plan file
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfplan-compute
+          path: cs3/compute/tfplan
+          retention-days: 1
+
+  apply:
+    name: Apply and start the portal
+    runs-on: [self-hosted, Windows]
+    needs: plan
+    if: github.event_name == 'workflow_dispatch'
+    steps:
+      - name: Use LF line endings on checkout
+        run: git config --global core.autocrlf false
+        working-directory: .
+      - uses: actions/checkout@v4
+      - name: Terraform Init
+        run: terraform init -input=false
+      - name: Download plan file
+        uses: actions/download-artifact@v4
+        with:
+          name: tfplan-compute
+          path: cs3/compute
+      - name: Terraform Apply
+        run: terraform apply -input=false tfplan
+      - name: Show tunnel addresses and portal URL
+        run: |
+          $t1 = terraform output -raw vpn_tunnel1_address
+          $t2 = terraform output -raw vpn_tunnel2_address
+          $portal = terraform output -raw portal_url
+          $server = terraform output -raw k3s_server_id
+          "K3S_SERVER_ID=$server" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          @("## CS3 compute is built", "", "| What | Value |", "|---|---|",
+            "| VPN tunnel 1 (pfSense) | $t1 |", "| VPN tunnel 2 (pfSense) | $t2 |",
+            "| HR portal | $portal |") | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          Write-Host "Tunnel 1: $t1  Tunnel 2: $t2  Portal: $portal"
+      - name: Wait until the k3s server is online in Systems Manager
+        working-directory: .
+        run: |
+          $deadline = (Get-Date).AddSeconds(600)
+          do {
+            $ping = aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$env:K3S_SERVER_ID" --query "InstanceInformationList[0].PingStatus" --output text
+            if ($ping -eq "Online") { break }
+            Start-Sleep -Seconds 15
+          } while ((Get-Date) -lt $deadline)
+          if ($ping -ne "Online") { throw "The k3s server did not come online in Systems Manager" }
+      - name: Wait until k3s and the portal are ready
+        working-directory: .
+        run: |
+          .\cs3\scripts\ssm-run.ps1 -InstanceId $env:K3S_SERVER_ID -TimeoutSeconds 1200 -Commands @(
+            'cloud-init status --wait || true',
+            'k3s kubectl get nodes -o wide',
+            'if k3s kubectl -n portal get deployment api >/dev/null 2>&1; then k3s kubectl -n portal rollout status deployment/api --timeout=300s && k3s kubectl -n portal rollout status deployment/frontend --timeout=300s; else echo "Portal not deployed yet: run the CS3 Portal pipeline"; fi'
+          )
+      - name: Rebuild the workplaces of active employees
+        working-directory: .
+        run: |
+          .\cs3\scripts\ssm-run.ps1 -InstanceId $env:K3S_SERVER_ID -Commands @(
+            'if k3s kubectl -n portal get deployment api >/dev/null 2>&1; then k3s kubectl -n portal exec deployment/api -- python lifecycle.py rebuild; else echo "No portal yet: nothing to rebuild"; fi'
+          )

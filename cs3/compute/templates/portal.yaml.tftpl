@@ -1,0 +1,159 @@
+# Kubernetes manifest of the HR portal (Terraform fills in the values)
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: portal
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: portal
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: api
+  template:
+    metadata:
+      labels:
+        app: api
+    spec:
+      imagePullSecrets:
+        - name: ecr-pull
+      containers:
+        - name: api
+          image: ${registry}/innovatech-cs3-portal-api:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8080
+          env:
+            - name: AWS_REGION
+              value: "${region}"
+            - name: TABLE_NAME
+              value: "${table_name}"
+            - name: USER_POOL_ID
+              value: "${user_pool_id}"
+            - name: APP_CLIENT_ID
+              value: "${app_client_id}"
+            - name: LAUNCH_TEMPLATE_ID
+              value: "${launch_template_id}"
+            - name: WORKPLACE_SUBNET_IDS
+              value: "${subnet_ids}"
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 8080
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: portal
+spec:
+  selector:
+    app: api
+  ports:
+    - port: 80
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  namespace: portal
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: frontend
+  template:
+    metadata:
+      labels:
+        app: frontend
+    spec:
+      imagePullSecrets:
+        - name: ecr-pull
+      containers:
+        - name: frontend
+          image: ${registry}/innovatech-cs3-portal-frontend:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8080
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+  namespace: portal
+spec:
+  selector:
+    app: frontend
+  ports:
+    - port: 80
+      targetPort: 8080
+---
+# Traefik: /api to the API, everything else to the frontend
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: portal
+  namespace: portal
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: api
+                port:
+                  number: 80
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: frontend
+                port:
+                  number: 80
+---
+# Zero Trust in the cluster: no traffic to the portal pods ...
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: deny-all
+  namespace: portal
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+# ... except from Traefik
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-traefik
+  namespace: portal
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
+        - port: 8080
